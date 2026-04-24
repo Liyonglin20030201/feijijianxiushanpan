@@ -81,6 +81,9 @@ class ToolSystem:
 class Part:
     """零件类：表示飞机上的一个零件"""
     
+    BASE_CANVAS_WIDTH = 800
+    BASE_CANVAS_HEIGHT = 600
+    
     def __init__(self, part_id: str, name: str, description: str,
                  x: int, y: int, width: int, height: int,
                  wear_threshold: int, dependencies: List[str]):
@@ -91,6 +94,10 @@ class Part:
         self.y = y
         self.width = width
         self.height = height
+        self.rel_x = x / self.BASE_CANVAS_WIDTH
+        self.rel_y = y / self.BASE_CANVAS_HEIGHT
+        self.rel_width = width / self.BASE_CANVAS_WIDTH
+        self.rel_height = height / self.BASE_CANVAS_HEIGHT
         self.wear_threshold = wear_threshold
         self.dependencies = dependencies
         self.wear_level = random.randint(0, 90)
@@ -98,6 +105,22 @@ class Part:
         self.fault: Optional[Dict[str, Any]] = None
         self.current_step_index = 0
         self.completed_steps: List[int] = []
+    
+    def get_scaled_bounds(self, canvas_width: int, canvas_height: int) -> Tuple[int, int, int, int]:
+        """根据Canvas实际尺寸计算缩放后的坐标边界"""
+        scale_x = canvas_width / self.BASE_CANVAS_WIDTH
+        scale_y = canvas_height / self.BASE_CANVAS_HEIGHT
+        scale = min(scale_x, scale_y)
+        
+        offset_x = (canvas_width - self.BASE_CANVAS_WIDTH * scale) / 2
+        offset_y = (canvas_height - self.BASE_CANVAS_HEIGHT * scale) / 2
+        
+        x1 = int(offset_x + self.x * scale)
+        y1 = int(offset_y + self.y * scale)
+        x2 = int(offset_x + (self.x + self.width) * scale)
+        y2 = int(offset_y + (self.y + self.height) * scale)
+        
+        return x1, y1, x2, y2
 
 
 class PartManager:
@@ -144,18 +167,28 @@ class PartManager:
         """获取所有零件"""
         return list(self.parts.values())
     
-    def can_disassemble(self, part_id: str) -> bool:
-        """检查是否可以拆卸指定零件"""
+    def can_disassemble(self, part_id: str) -> Tuple[bool, str]:
+        """
+        检查是否可以拆卸指定零件
+        返回: (是否可以拆卸, 原因描述)
+        """
         part = self.get_part(part_id)
-        if not part or part.is_disassembled:
-            return False
+        if not part:
+            return False, "零件不存在"
+        
+        if part.is_disassembled:
+            return False, "零件已经拆卸"
         
         for dep_id in part.dependencies:
             dep_part = self.get_part(dep_id)
-            if dep_part and not dep_part.is_disassembled:
-                return False
+            if dep_part:
+                if not dep_part.is_disassembled:
+                    return False, f"需要先拆卸依赖零件: {dep_part.name}"
+                
+                if dep_part.fault and dep_part.current_step_index < len(dep_part.fault['steps']):
+                    return False, f"依赖零件 {dep_part.name} 的故障尚未完成修复"
         
-        return True
+        return True, ""
     
     def randomize_wear(self):
         """随机化所有零件的磨损程度"""
@@ -268,8 +301,8 @@ class Timer:
     """计时器类：管理游戏倒计时"""
     
     def __init__(self, total_seconds: int = 300):
-        self.total_seconds = total_seconds
-        self.remaining_seconds = total_seconds
+        self.total_seconds = int(total_seconds)
+        self.remaining_seconds = int(total_seconds)
         self.is_running = False
         self.start_time: Optional[float] = None
         self.paused_time: float = 0.0
@@ -296,19 +329,21 @@ class Timer:
     def get_remaining(self) -> int:
         """获取剩余秒数"""
         if self.is_running and self.start_time:
-            elapsed = time.time() - self.start_time
-            self.remaining_seconds = max(0, self.total_seconds - int(elapsed))
+            elapsed = int(time.time() - self.start_time)
+            self.remaining_seconds = max(0, self.total_seconds - elapsed)
         
-        return self.remaining_seconds
+        return int(self.remaining_seconds)
     
     def add_time(self, seconds: int):
-        """增加或减少时间（负数为减少）"""
-        self.total_seconds = max(0, self.total_seconds + seconds)
+        """增加或减少时间（负数为减少），确保所有操作使用整数"""
+        seconds = int(seconds)
+        self.total_seconds = max(0, int(self.total_seconds + seconds))
+        
         if self.is_running and self.start_time:
-            elapsed = time.time() - self.start_time
-            self.remaining_seconds = max(0, self.total_seconds - int(elapsed))
+            elapsed = int(time.time() - self.start_time)
+            self.remaining_seconds = max(0, int(self.total_seconds - elapsed))
         else:
-            self.remaining_seconds = self.total_seconds
+            self.remaining_seconds = int(self.total_seconds)
     
     def is_time_up(self) -> bool:
         """检查时间是否到了"""
@@ -317,8 +352,8 @@ class Timer:
     def reset(self, total_seconds: int = None):
         """重置计时器"""
         if total_seconds:
-            self.total_seconds = total_seconds
-        self.remaining_seconds = self.total_seconds
+            self.total_seconds = int(total_seconds)
+        self.remaining_seconds = int(self.total_seconds)
         self.is_running = False
         self.start_time = None
         self.paused_time = 0.0
@@ -604,10 +639,10 @@ class PartDetailWindow:
         tool_id = selected_tool['id'] if selected_tool else None
         
         if step['action'] == 'disassemble':
-            can_do = self.game_engine.part_manager.can_disassemble(self.part.id)
+            can_do, reason = self.game_engine.part_manager.can_disassemble(self.part.id)
             if not can_do:
                 messagebox.showwarning("操作失败", 
-                    f"无法拆卸 {self.part.name}！\n请先拆卸依赖的零件: {', '.join(self.part.dependencies)}")
+                    f"无法拆卸 {self.part.name}！\n{reason}")
                 return
             self.part.is_disassembled = True
         
@@ -777,6 +812,8 @@ class AircraftMaintenanceGame:
                                          relief=tk.SUNKEN, bd=2)
         self.aircraft_canvas.pack(fill=tk.BOTH, expand=True)
         
+        self.aircraft_canvas.bind('<Configure>', self._on_canvas_resize)
+        
         right_frame = ttk.Frame(self.main_paned)
         self.main_paned.add(right_frame, weight=1)
         
@@ -865,12 +902,14 @@ class AircraftMaintenanceGame:
         self._update_toolbox()
     
     def _draw_aircraft_diagram(self):
-        """绘制飞机剖面图"""
+        """绘制飞机剖面图，使用缩放坐标系统"""
         self.aircraft_canvas.delete("all")
-        self.part_hotspots.clear()
         
         canvas_width = self.aircraft_canvas.winfo_width()
         canvas_height = self.aircraft_canvas.winfo_height()
+        
+        if canvas_width < 10 or canvas_height < 10:
+            return
         
         self.aircraft_canvas.create_text(
             canvas_width // 2, 30,
@@ -894,8 +933,7 @@ class AircraftMaintenanceGame:
                 fill_color = '#e6f2ff'
                 outline_color = 'blue'
             
-            x1, y1 = part.x, part.y
-            x2, y2 = x1 + part.width, y1 + part.height
+            x1, y1, x2, y2 = part.get_scaled_bounds(canvas_width, canvas_height)
             
             if part.fault is not None and part.current_step_index < len(part.fault['steps']):
                 tag = f"part_{part.id}_blink"
@@ -914,8 +952,6 @@ class AircraftMaintenanceGame:
                 width=2,
                 tags=f"part_{part.id}"
             )
-            
-            self.part_hotspots[part.id] = hotspot
             
             self.aircraft_canvas.tag_bind(
                 f"part_{part.id}", '<Button-1>',
@@ -975,6 +1011,10 @@ class AircraftMaintenanceGame:
             return
         
         PartDetailWindow(self.root, part, self.game_engine)
+    
+    def _on_canvas_resize(self, event):
+        """Canvas大小变化时重绘"""
+        self._draw_aircraft_diagram()
     
     def _update_ui(self):
         """更新UI显示"""
